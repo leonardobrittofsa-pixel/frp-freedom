@@ -1,0 +1,142 @@
+name: Build Windows Executable
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout do código
+        uses: actions/checkout@v4
+
+      - name: Configurar Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Instalar dependências Python
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Baixar Android Platform Tools (ADB/Fastboot)
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -OutFile "$env:TEMP\pt.zip"
+          Expand-Archive -Path "$env:TEMP\pt.zip" -DestinationPath "." -Force
+          if (Test-Path ".\platform-tools\adb.exe") { Write-Host "✅ ADB presente" }
+
+      - name: Criar arquivo .spec do PyInstaller
+        shell: pwsh
+        run: |
+          @'
+          # -*- mode: python ; coding: utf-8 -*-
+          from PyInstaller.utils.hooks import collect_submodules, collect_data_files
+          import os
+
+          hiddenimports = (
+              collect_submodules('src') +
+              collect_submodules('usb') +
+              collect_submodules('cryptography') +
+              ['tkinter', 'yaml', 'psutil', 'requests', 'libusb1']
+          )
+
+          datas = collect_data_files('src') + [('config.yaml', '.')]
+          if os.path.isdir('platform-tools'):
+              datas.append(('platform-tools', 'platform-tools'))
+
+          a = Analysis(['main.py'], pathex=[], binaries=[], datas=datas,
+                       hiddenimports=hiddenimports, hookspath=[], runtime_hooks=[],
+                       excludes=['pytest', 'test', 'tests'], noarchive=False)
+          pyz = PYZ(a.pure)
+          exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name='FRP-Freedom',
+                    debug=False, strip=False, upx=True, console=False)
+          coll = COLLECT(exe, a.binaries, a.datas, strip=False, upx=True,
+                         upx_exclude=[], name='FRP-Freedom')
+          '@ | Out-File -FilePath "frp_freedom.spec" -Encoding UTF8
+
+      - name: Compilar com PyInstaller
+        run: pyinstaller --clean --noconfirm frp_freedom.spec
+
+      - name: Empacotar ZIP portátil
+        shell: pwsh
+        run: |
+          Compress-Archive -Path "dist\FRP-Freedom\*" -DestinationPath "dist\FRP-Freedom-portable.zip" -Force
+
+      - name: Instalar Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Criar script do Inno Setup
+        shell: pwsh
+        run: |
+          @'
+          #define MyAppName "FRP Freedom"
+          #define MyAppVersion "1.0.0"
+          #define MyAppPublisher "youngrichu"
+          #define MyAppURL "https://github.com/youngrichu/frp-freedom"
+          #define MyAppExeName "FRP-Freedom.exe"
+          #define SourceDir "dist\FRP-Freedom"
+
+          [Setup]
+          AppId={{7F3A9C4B-1E2D-4F8A-9B6C-5D2E1F0A3B4C}
+          AppName={#MyAppName}
+          AppVersion={#MyAppVersion}
+          AppPublisher={#MyAppPublisher}
+          AppPublisherURL={#MyAppURL}
+          DefaultDirName={autopf}\{#MyAppName}
+          DefaultGroupName={#MyAppName}
+          DisableProgramGroupPage=yes
+          OutputDir=dist\installer
+          OutputBaseFilename=FRP-Freedom-Setup
+          Compression=lzma2/max
+          SolidCompression=yes
+          WizardStyle=modern
+          PrivilegesRequired=admin
+          ArchitecturesInstallIn64BitMode=x64compatible
+          ArchitecturesAllowed=x64compatible
+          UninstallDisplayIcon={app}\{#MyAppExeName}
+
+          [Languages]
+          Name: "portuguese"; MessagesFile: "compiler:Languages\BrazilianPortuguese.isl"
+          Name: "english"; MessagesFile: "compiler:Default.isl"
+
+          [Tasks]
+          Name: "desktopicon"; Description: "Criar atalho na Área de Trabalho"; GroupDescription: "Atalhos:"
+
+          [Files]
+          Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+          Name: "{group}\Desinstalar {#MyAppName}"; Filename: "{uninstallexe}"
+          Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\{#MyAppExeName}"; Description: "Executar {#MyAppName}"; Flags: nowait postinstall skipifsilent
+          '@ | Out-File -FilePath "installer.iss" -Encoding UTF8
+
+      - name: Gerar instalador
+        shell: pwsh
+        run: |
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer.iss
+
+      - name: Upload do ZIP portátil
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRP-Freedom-portable
+          path: dist\FRP-Freedom-portable.zip
+          retention-days: 30
+
+      - name: Upload do instalador
+        uses: actions/upload-artifact@v4
+        with:
+          name: FRP-Freedom-Setup
+          path: dist\installer\FRP-Freedom-Setup.exe
+          retention-days: 30
